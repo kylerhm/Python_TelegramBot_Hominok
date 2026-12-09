@@ -2,8 +2,8 @@
 # Dockerfile для Telegram бота
 # =============================================================================
 
-# Базовый образ с Python 3.11
-FROM python:3.11-slim
+# Базовый образ с Python 3.12
+FROM python:3.12-slim
 
 # Установка системных зависимостей для psycopg2 (работа с PostgreSQL)
 RUN apt-get update && apt-get install -y libpq-dev gcc && rm -rf /var/lib/apt/lists/*
@@ -11,20 +11,26 @@ RUN apt-get update && apt-get install -y libpq-dev gcc && rm -rf /var/lib/apt/li
 # Рабочая директория в контейнере
 WORKDIR /app
 
-# Копирование всех файлов проекта
-COPY . /app
+# Копирование файлов зависимостей (оптимизация кэша Docker)
+COPY requirements.txt .
 
 # Установка Python-зависимостей
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Копирование только нужных файлов приложения (без .env, тестов, docs)
+COPY admin_panel/ admin_panel/
+COPY handlers/ handlers/
+COPY utils/ utils/
+COPY .env.example .
+COPY main.py config.py models.py services.py conftest.py ./
 
 # Переменные окружения
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app/admin_panel
 
 # Проверка здоровья контейнера (каждые 30 секунд)
-# Проверяем, что процесс бота запущен
 HEALTHCHECK --interval=30s --timeout=10s --retries=3 --start-period=10s \
-  CMD python -c "import config; print('Bot is running')" || exit 1
+  CMD python -c "import os; assert os.getenv('TELEGRAM_BOT_TOKEN'), 'TELEGRAM_BOT_TOKEN not set'; assert os.getenv('DB_HOST'), 'DB_HOST not set'; print('Config OK')" || exit 1
 
 # Команда запуска бота
 CMD ["python", "main.py"]

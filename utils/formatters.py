@@ -15,7 +15,7 @@ def group_events_by_date(events):
 def format_events_text(grouped, title="📅 Календарь:"):
     """Форматирует сгруппированные события в текстовое сообщение."""
     if not grouped:
-        return None
+        return ""
     lines = [title, ""]
     for date_str in sorted(grouped.keys()):
         lines.append(f"📌 {date_str}")
@@ -30,7 +30,7 @@ def format_public_events_text(events):
     from utils.parsers import get_owner_name
 
     if not events:
-        return None
+        return ""
     grouped = group_events_by_date(events)
     lines = ["🌍 Общие события:", ""]
     for date_str in sorted(grouped.keys()):

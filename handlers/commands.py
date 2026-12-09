@@ -1,9 +1,12 @@
 """
 Обработчики команд Telegram-бота.
 """
-import re
 import html
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+import datetime
+import asyncio
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ContextTypes
+from asgiref.sync import sync_to_async
 from events.models import TelegramUser, Meeting
 from utils import (
     require_registration, handle_errors, parse_event_id,
@@ -14,8 +17,9 @@ from services import (
     get_user, get_menu_keyboard, COMMANDS_HELP,
     meeting_context, create_context, edit_context, read_context, delete_context,
     STATUS_EMOJI,
+    _set_context, _get_context, _delete_context,
 )
-from config import EXPORT_API_URL
+from config import EXPORT_API_URL, EXPORT_SECRET
 
 # calendar устанавливается динамически в main.py
 import services as _services
@@ -23,29 +27,30 @@ import services as _services
 
 # --- Обработчики команд ---
 
-def start_handler(update, context):
+async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /start."""
     user = update.effective_user
-    if TelegramUser.objects.filter(telegram_id=user.id).exists():
-        update.message.reply_text(
+    exists = await sync_to_async(TelegramUser.objects.filter(telegram_id=user.id).exists)()
+    if exists:
+        await update.message.reply_text(
             f"Привет, {user.first_name}! Вы уже зарегистрированы.\n\n" + COMMANDS_HELP,
             reply_markup=get_menu_keyboard()
         )
     else:
-        update.message.reply_text(
+        await update.message.reply_text(
             f"Привет, {user.first_name}! Вы ещё не зарегистрированы.\n"
             f"Используйте /register для регистрации.",
             reply_markup=get_menu_keyboard()
         )
 
 
-def register_handler(update, context):
+async def register_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /register."""
     from services import register_user
     user = update.effective_user
     username = user.username or user.first_name or str(user.id)
     register_user(user.id, username, user.first_name or "")
-    update.message.reply_text(
+    await update.message.reply_text(
         f"Вы успешно зарегистрированы, {username}!\n\n"
         f"Теперь вам доступны:\n"
         f"/calendar — ваш календарь\n"
@@ -55,15 +60,15 @@ def register_handler(update, context):
     )
 
 
-def login_handler(update, context):
+async def login_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /login."""
     user = update.effective_user
-    tg_user = get_user(user.id)
+    tg_user = await sync_to_async(get_user)(user.id)
     if not tg_user:
-        update.message.reply_text("Вы ещё не зарегистрированы. Используйте /register.")
+        await update.message.reply_text("Вы ещё не зарегистрированы. Используйте /register.")
         return
 
-    update.message.reply_text(
+    await update.message.reply_text(
         f"Вы вошли в личный кабинет.\n"
         f"ID: {tg_user.telegram_id}\n"
         f"Имя: {tg_user.username or tg_user.first_name}\n"
@@ -74,33 +79,34 @@ def login_handler(update, context):
     )
 
 
-def calendar_handler(update, context):
-    """Обработчик команды /_services.calendar."""
+async def calendar_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Обработчик команды /calendar."""
     user = update.effective_user
-
-    if not TelegramUser.objects.filter(telegram_id=user.id).exists():
-        update.message.reply_text("Сначала зарегистрируйтесь: /register")
+    exists = await sync_to_async(TelegramUser.objects.filter(telegram_id=user.id).exists)()
+    if not exists:
+        await update.message.reply_text("Сначала зарегистрируйтесь: /register")
         return
 
-    events = _services.calendar.get_all_events(user.id)
+    events = await sync_to_async(_services.calendar.get_all_events)(user.id)
     text = format_events_text(group_events_by_date(events), "📅 Ваш календарь:")
     if not text:
         text = "📅 Ваш календарь пуст. Создайте событие: /create_event <название> <дата> <время>\n\n"
 
-    public_events = _services.calendar.get_public_events(user.id)
+    public_events = await sync_to_async(_services.calendar.get_public_events)(user.id)
     public_text = format_public_events_text(public_events)
     if public_text:
         text += public_text
 
-    update.message.reply_text(text)
+    if text:
+        await update.message.reply_text(text)
+    else:
+        await update.message.reply_text("")
 
 
-@require_registration
-@handle_errors
-def my_stats_handler(update, context):
+async def my_stats_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /my_stats."""
-    tg_user = get_user(update.effective_user.id)
-    update.message.reply_text(
+    tg_user = await sync_to_async(get_user)(update.effective_user.id)
+    await update.message.reply_text(
         f"📊 Ваша статистика:\n\n"
         f"Событий создано: {tg_user.events_created}\n"
         f"Событий отредактировано: {tg_user.events_edited}\n"
@@ -108,50 +114,62 @@ def my_stats_handler(update, context):
     )
 
 
-@require_registration
-@handle_errors
-def event_create_handler(update, context):
+async def event_create_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /create_event."""
-    print(f"[DEBUG] event_create_handler START, args={context.args}")
     if not context.args:
-        update.message.reply_text("Укажите название, дату и время: /create_event <название> <дата> <время>\nПример: /create_event Встреча 2026-11-15 15:30")
-        print("[DEBUG] No args")
+        await update.message.reply_text("Укажите название, дату и время: /create_event <название> <дата> <время>\nПример: /create_event Встреча 2026-11-15 15:30")
         return
 
-    event_name = " ".join(context.args).strip()
-    print(f"[DEBUG] event_name='{event_name}'")
-    if not event_name:
-        update.message.reply_text("Название не может быть пустым.")
+    # Последние два аргумента — дата и время, всё остальное — название
+    if len(context.args) < 3:
+        await update.message.reply_text("Минимум 3 аргумента: название, дата (YYYY-MM-DD) и время (HH:MM).\nПример: /create_event Встреча 2026-11-15 15:30")
+        return
+
+    event_name = " ".join(context.args[:-2])
+    date_str = context.args[-2]
+    time_str = context.args[-1]
+
+    # Валидация формата даты
+    try:
+        event_date = datetime.datetime.strptime(date_str, "%Y-%m-%d").date()
+    except ValueError:
+        await update.message.reply_text("Неверный формат даты. Пример: 2026-11-15")
+        return
+
+    # Проверка: дата не в прошлом
+    if event_date < datetime.date.today():
+        await update.message.reply_text("Нельзя создать событие в прошедшей дате.")
+        return
+
+    # Валидация формата времени
+    try:
+        event_time = datetime.datetime.strptime(time_str, "%H:%M").time()
+    except ValueError:
+        await update.message.reply_text("Неверный формат времени. Пример: 15:30")
         return
 
     try:
-        print(f"[DEBUG] Calling calendar.create_event...")
-        event_id = _services.calendar.create_event(
-            update.effective_user.id, event_name, "2026-10-06", "14:00", "Описание события"
+        event_id = await sync_to_async(_services.calendar.create_event)(
+            update.effective_user.id, event_name, event_date, event_time, ""
         )
-        print(f"[DEBUG] event_id={event_id}")
-        tg_user = get_user(update.effective_user.id)
+        tg_user = await sync_to_async(get_user)(update.effective_user.id)
         if tg_user:
-            tg_user.events_created += 1
-            tg_user.save()
+            await sync_to_async(lambda: setattr(tg_user, 'events_created', tg_user.events_created + 1))()
+            await sync_to_async(tg_user.save)()
 
-        update.message.reply_text(
-            f"Событие «{html.escape(event_name)}» создано и имеет номер {event_id}."
+        await update.message.reply_text(
+            f"Событие «{html.escape(event_name)}» создано на {event_date} в {event_time} (№{event_id})."
         )
-        print("[DEBUG] event_create_handler END - SUCCESS")
     except Exception as e:
-        print(f"[DEBUG] create_event error: {e}")
-        raise
+        await update.message.reply_text(f"Ошибка при создании события: {e}")
 
 
-@require_registration
-@handle_errors
-def event_read_handler(update, context):
+async def event_read_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /read_event."""
     event_id = parse_event_id(context.args)
-    event = _services.calendar.read_event(update.effective_user.id, event_id)
+    event = await sync_to_async(_services.calendar.read_event)(update.effective_user.id, event_id)
     if not event:
-        update.message.reply_text(f"Событие с номером {event_id} не найдено.")
+        await update.message.reply_text(f"Событие с номером {event_id} не найдено.")
         return
 
     public_status = "да" if event.get("is_public") else "нет"
@@ -165,103 +183,131 @@ def event_read_handler(update, context):
     )
     button_text = "Сделать приватным" if event.get("is_public") else "Сделать публичным"
     keyboard = [[InlineKeyboardButton(button_text, callback_data=f"public_{event_id}")]]
-    update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+    await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
 
 
-@require_registration
-@handle_errors
-def event_edit_handler(update, context):
+async def event_edit_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /edit_event."""
     event_id = parse_event_id(context.args)
-    event_name = " ".join(context.args[1:]) if len(context.args) > 1 else None
-    success = _services.calendar.edit_event(update.effective_user.id, event_id, event_name=event_name)
+    if event_id is None:
+        await update.message.reply_text("Укажите ID события: /edit_event <id> [дата] [время] [название]\nПример: /edit_event 1 2026-12-01 10:00 Новое название")
+        return
+
+    # Опциональные аргументы: дата, время, название
+    remaining = context.args[1:]
+    event_name = None
+    event_date = None
+    event_time = None
+
+    if len(remaining) >= 4:
+        # Есть все три опциональных аргумента
+        date_str, time_str = remaining[0], remaining[1]
+        event_name = " ".join(remaining[2:])
+
+        try:
+            event_date = datetime.datetime.strptime(date_str, "%Y-%m-%d").date()
+        except ValueError:
+            await update.message.reply_text("Неверный формат даты. Пример: 2026-12-01")
+            return
+
+        if event_date < datetime.date.today():
+            await update.message.reply_text("Нельзя изменить дату на прошедшую.")
+            return
+
+        try:
+            event_time = datetime.datetime.strptime(time_str, "%H:%M").time()
+        except ValueError:
+            await update.message.reply_text("Неверный формат времени. Пример: 10:00")
+            return
+    elif len(remaining) == 1:
+        # Только новое название
+        event_name = remaining[0]
+
+    success = await sync_to_async(_services.calendar.edit_event)(
+        update.effective_user.id, event_id,
+        event_name=event_name,
+        event_date=event_date,
+        event_time=event_time
+    )
 
     if success:
-        tg_user = get_user(update.effective_user.id)
+        tg_user = await sync_to_async(get_user)(update.effective_user.id)
         if tg_user:
-            tg_user.events_edited += 1
-            tg_user.save()
-        update.message.reply_text(f"Событие {event_id} отредактировано.")
+            await sync_to_async(lambda: setattr(tg_user, 'events_edited', tg_user.events_edited + 1))()
+            await sync_to_async(tg_user.save)()
+        await update.message.reply_text(f"Событие {event_id} отредактировано.")
     else:
-        update.message.reply_text(f"Событие с номером {event_id} не найдено или не принадлежит вам.")
+        await update.message.reply_text(f"Событие с номером {event_id} не найдено или не принадлежит вам.")
 
 
-@require_registration
-@handle_errors
-def event_delete_handler(update, context):
+async def event_delete_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /delete_event."""
     event_id = parse_event_id(context.args)
-    success = _services.calendar.delete_event(update.effective_user.id, event_id)
+    success = await sync_to_async(_services.calendar.delete_event)(update.effective_user.id, event_id)
 
     if success:
-        tg_user = get_user(update.effective_user.id)
+        tg_user = await sync_to_async(get_user)(update.effective_user.id)
         if tg_user:
-            tg_user.events_cancelled += 1
-            # Проверяем, остались ли ещё события
-            remaining_events = _services.calendar.get_all_events(update.effective_user.id)
-            if not remaining_events:
-                tg_user.events_created = 0
-                tg_user.save()
-                # Сбрасываем последовательность ID
-                _services.calendar.reset_id_sequence()
-            else:
-                tg_user.save()
-        update.message.reply_text(f"Событие {event_id} удалено.")
+            await sync_to_async(lambda: setattr(tg_user, 'events_cancelled', tg_user.events_cancelled + 1))()
+            await sync_to_async(tg_user.save)()
+        await update.message.reply_text(f"Событие {event_id} удалено.")
     else:
-        update.message.reply_text(f"Событие с номером {event_id} не найдено или не принадлежит вам.")
+        await update.message.reply_text(f"Событие с номером {event_id} не найдено или не принадлежит вам.")
 
 
-@require_registration
-@handle_errors
-def event_show_all_handler(update, context):
+async def event_show_all_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /all_events."""
-    events = _services.calendar.get_all_events(update.effective_user.id)
+    events = await sync_to_async(_services.calendar.get_all_events)(update.effective_user.id)
     if events:
         lines = [f"№{e['id']}: {html.escape(str(e['name']))} — {html.escape(str(e['date']))} {html.escape(str(e['time']))}" for e in events]
-        update.message.reply_text("Ваши события:\n" + "\n".join(lines))
+        await update.message.reply_text("Ваши события:\n" + "\n".join(lines))
     else:
-        update.message.reply_text("У вас пока нет событий.")
+        await update.message.reply_text("У вас пока нет событий.")
 
 
-@require_registration
-@handle_errors
-def public_events_handler(update, context):
+async def public_events_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /public_events."""
-    events = _services.calendar.get_public_events(update.effective_user.id)
+    events = await sync_to_async(_services.calendar.get_public_events)(update.effective_user.id)
     if not events:
-        update.message.reply_text("Пока нет публичных событий от других пользователей.")
+        await update.message.reply_text("Пока нет публичных событий от других пользователей.")
         return
 
     lines = []
     for ev in events:
-        owner_name = get_owner_name(ev["owner_id"])
+        owner_name = await sync_to_async(get_owner_name)(ev["owner_id"])
         lines.append(
             f"№{ev['id']} — {html.escape(str(ev['name']))}\n"
             f"  Дата: {html.escape(str(ev['date']))}  Время: {html.escape(str(ev['time']))}\n"
-            f"  Автор: {html.escape(owner_name)}"
+            f"  Автор: {html.escape(str(owner_name))}"
         )
-    update.message.reply_text("🌍 Публичные события других пользователей:\n\n" + "\n\n".join(lines))
+    await update.message.reply_text("🌍 Публичные события других пользователей:\n\n" + "\n\n".join(lines))
 
 
-@require_registration
-@handle_errors
-def share_event_handler(update, context):
+async def share_event_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /share_event."""
     event_id = parse_event_id(context.args)
-    new_status = _services.calendar.toggle_public(update.effective_user.id, event_id)
+    new_status = await sync_to_async(_services.calendar.toggle_public)(update.effective_user.id, event_id)
     if new_status is None:
-        update.message.reply_text("Событие не найдено или не принадлежит вам.")
+        await update.message.reply_text("Событие не найдено или не принадлежит вам.")
     else:
         status = "публичным" if new_status else "приватным"
-        update.message.reply_text(f"Событие №{event_id} стало {status}.")
+        await update.message.reply_text(f"Событие №{event_id} стало {status}.")
 
 
-@require_registration
-def export_events_handler(update, context):
+async def export_events_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /export."""
     user = update.effective_user
+    import hmac
+    import hashlib
+    sig = hmac.new(
+        EXPORT_SECRET.encode('utf-8'),
+        str(user.id).encode('utf-8'),
+        hashlib.sha256
+    ).hexdigest()
     keyboard = [[
-        InlineKeyboardButton("Скачать в CSV", url=f"{EXPORT_API_URL}?format=csv&telegram_id={user.id}"),
-        InlineKeyboardButton("Скачать в JSON", url=f"{EXPORT_API_URL}?format=json&telegram_id={user.id}")
+        InlineKeyboardButton("Скачать в CSV",
+            url=f"{EXPORT_API_URL}?format=csv&telegram_id={user.id}&sig={sig}"),
+        InlineKeyboardButton("Скачать в JSON",
+            url=f"{EXPORT_API_URL}?format=json&telegram_id={user.id}&sig={sig}")
     ]]
-    update.message.reply_text("Выберите формат выгрузки:", reply_markup=InlineKeyboardMarkup(keyboard))
+    await update.message.reply_text("Выберите формат выгрузки:", reply_markup=InlineKeyboardMarkup(keyboard))

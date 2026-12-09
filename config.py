@@ -3,10 +3,21 @@
 """
 import os
 import sys
+import logging
 
 from dotenv import load_dotenv
 
 load_dotenv()
+
+# --- Logging configuration ---
+logging.basicConfig(
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    level=logging.INFO,
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler("bot.log", encoding="utf-8"),
+    ],
+)
 
 # --- Telegram API Token ---
 API_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -27,9 +38,11 @@ if not all([DB_HOST, DB_NAME, DB_USER, DB_PASSWORD]):
     raise RuntimeError(f"Не заданы переменные окружения для БД: {', '.join(missing)}. Проверьте .env")
 
 # --- Django setup ---
-base_dir = os.path.dirname(os.path.abspath(__file__))
-sys.path.append(base_dir)
-sys.path.append(os.path.join(base_dir, 'admin_panel'))
+from pathlib import Path
+
+base_dir = Path(__file__).resolve().parent
+# Добавляем admin_panel в путь для импорта Django моделей
+sys.path.insert(0, str(base_dir / 'admin_panel'))
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "admin_panel.settings")
 
@@ -44,4 +57,30 @@ if os.environ.get('DB_HOST') == 'localhost':
     settings.DATABASES['default']['PORT'] = str(DB_PORT)
 
 # --- Export API URL ---
-EXPORT_API_URL = os.environ.get("EXPORT_API_URL", "http://127.0.0.1:8000/events/export/")
+EXPORT_API_URL = os.environ.get("EXPORT_API_URL")
+if not EXPORT_API_URL:
+    raise RuntimeError(
+        "Не задана EXPORT_API_URL. Укажите полный публичный адрес API. "
+        "Пример: https://example.com/events/export/"
+    )
+
+# --- Export signature secret ---
+_EXPORT_SECRET = os.environ.get("EXPORT_SECRET")
+if not _EXPORT_SECRET:
+    # Для тестов используем fallback
+    if os.environ.get('PYTEST_CURRENT_TEST'):
+        _EXPORT_SECRET = 'test-export-secret-for-pytest'
+    else:
+        raise RuntimeError(
+            "Не задана EXPORT_SECRET для подписи ссылок экспорта. "
+            "Сгенерируйте: python -c 'import secrets; print(secrets.token_urlsafe(32))'"
+        )
+EXPORT_SECRET = _EXPORT_SECRET
+
+# Предупреждение о localhost в EXPORT_API_URL
+if "localhost" in EXPORT_API_URL or "127.0.0.1" in EXPORT_API_URL:
+    import warnings
+    warnings.warn(
+        f"EXPORT_API_URL содержит localhost: {EXPORT_API_URL}. "
+        "На телефоне пользователя эта ссылка не будет работать!"
+    )

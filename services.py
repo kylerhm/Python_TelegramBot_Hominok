@@ -4,8 +4,9 @@
 import datetime
 import html
 import logging
+import threading
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from events.models import TelegramUser, Meeting
+from events.models import TelegramUser, Meeting, Event
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +16,48 @@ create_context = {}
 edit_context = {}
 read_context = {}
 delete_context = {}
+
+# Lock для потокобезопасной работы с контекстами
+_context_lock = threading.Lock()
+
+# Таймаут контекстов в секундах (5 минут)
+CONTEXT_TIMEOUT_SECONDS = 300
+
+
+def _clean_expired_contexts():
+    """Удаляет просроченные контексты."""
+    now = datetime.datetime.now()
+    for ctx_dict in (meeting_context, create_context, edit_context, read_context, delete_context):
+        expired_ids = [
+            uid for uid, data in ctx_dict.items()
+            if "expires_at" in data and data["expires_at"] < now
+        ]
+        for uid in expired_ids:
+            del ctx_dict[uid]
+
+
+def _get_context(ctx_dict, user_id):
+    """Безопасно получает контекст с проверкой таймаута."""
+    with _context_lock:
+        _clean_expired_contexts()
+        ctx = ctx_dict.get(user_id)
+        if ctx and "expires_at" in ctx and ctx["expires_at"] < datetime.datetime.now():
+            del ctx_dict[user_id]
+            return None
+        return ctx
+
+
+def _set_context(ctx_dict, user_id, data):
+    """Безопасно устанавливает контекст с меткой времени."""
+    with _context_lock:
+        data["expires_at"] = datetime.datetime.now() + datetime.timedelta(seconds=CONTEXT_TIMEOUT_SECONDS)
+        ctx_dict[user_id] = data
+
+
+def _delete_context(ctx_dict, user_id):
+    """Безопасно удаляет контекст."""
+    with _context_lock:
+        ctx_dict.pop(user_id, None)
 
 # Статусы встреч
 STATUS_EMOJI = {"pending": "⏳", "confirmed": "✅", "cancelled": "❌"}
@@ -109,7 +152,7 @@ def get_user(telegram_id):
 
 # --- Логика встреч ---
 
-MEETING_STEPS = ["title", "participant", "date", "time"]
+MEETING_STEPS = ["title", "participant_id", "date", "time"]
 
 
 def _parse_meeting_input(step, text):
@@ -148,7 +191,7 @@ def _process_meeting_step(update, context, ctx, text):
 
     if next_step:
         prompts = {
-            "participant": "Введите Telegram ID участника (число):",
+            "participant_id": "Введите Telegram ID участника (число):",
             "date": "Введите дату встречи (ГГГГ-ММ-ДД):",
             "time": "Введите время встречи (ЧЧ:ММ):",
         }
@@ -179,7 +222,7 @@ def _finalize_meeting(update, context, ctx):
         organizer_name=html.escape(organizer_name),
         participant_id=ctx["participant_id"],
         participant_name="",
-        status='pending'
+        status=Meeting.Status.PENDING
     )
 
     keyboard = [[
@@ -192,10 +235,10 @@ def _finalize_meeting(update, context, ctx):
             chat_id=ctx["participant_id"],
             text=(
                 f"Вас приглашают на встречу!\n\n"
-                f"Название: {ctx['title']}\n"
-                f"Организатор: {organizer_name}\n"
-                f"Дата: {ctx['date']}\n"
-                f"Время: {ctx['time']}\n\n"
+                f"Название: {html.escape(ctx['title'])}\n"
+                f"Организатор: {html.escape(organizer_name)}\n"
+                f"Дата: {html.escape(str(ctx['date']))}\n"
+                f"Время: {html.escape(str(ctx['time']))}\n\n"
                 f"Подтверждаете или отклоняете?"
             ),
             reply_markup=InlineKeyboardMarkup(keyboard)
@@ -207,7 +250,7 @@ def _finalize_meeting(update, context, ctx):
             f"Возможно, пользователь не запускал бота. Ошибка: {e}"
         )
 
-    del meeting_context[user.id]
+    _delete_context(meeting_context, user.id)
     return True
 
 
@@ -217,5 +260,22 @@ def is_user_free(telegram_id, meeting_date, meeting_time):
         participant_id=telegram_id,
         date=meeting_date,
         time=meeting_time,
-        status__in=['pending', 'confirmed']
+        status__in=[Meeting.Status.PENDING, Meeting.Status.CONFIRMED]
     ).exists()
+
+
+def update_bot_statistics():
+    """Обновляет сводную статистику бота на текущую дату."""
+    from events.models import BotStatistics
+    from django.utils import timezone
+    from django.db.models import Count, Sum
+
+    today = timezone.now().date()
+    user_count = TelegramUser.objects.count()
+    event_count = Event.objects.count()
+
+    stats, created = BotStatistics.objects.get_or_create(date=today)
+    stats.user_count = user_count
+    stats.event_count = event_count
+    stats.save()
+    return stats

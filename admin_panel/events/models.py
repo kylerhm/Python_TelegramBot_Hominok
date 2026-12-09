@@ -1,4 +1,5 @@
 from django.db import models
+from django.contrib.auth.models import User
 from datetime import date
 
 
@@ -20,6 +21,10 @@ class Event(models.Model):
 
 class TelegramUser(models.Model):
     telegram_id = models.BigIntegerField(unique=True)
+    user = models.OneToOneField(
+        User, on_delete=models.CASCADE, null=True, blank=True,
+        related_name='telegram_user'
+    )
     username = models.CharField(max_length=255, blank=True)
     first_name = models.CharField(max_length=255, blank=True)
     events_created = models.PositiveIntegerField(default=0)
@@ -52,11 +57,10 @@ class BotStatistics(models.Model):
 
 
 class Meeting(models.Model):
-    STATUS_CHOICES = [
-        ('pending', 'Ожидается'),
-        ('confirmed', 'Подтверждено'),
-        ('cancelled', 'Отменено'),
-    ]
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Ожидается'
+        CONFIRMED = 'confirmed', 'Подтверждено'
+        CANCELLED = 'cancelled', 'Отменено'
 
     title = models.CharField("Название встречи", max_length=255)
     date = models.DateField("Дата")
@@ -65,7 +69,7 @@ class Meeting(models.Model):
     organizer_name = models.CharField("Имя организатора", max_length=255, blank=True)
     participant_id = models.BigIntegerField("ID участника")
     participant_name = models.CharField("Имя участника", max_length=255, blank=True)
-    status = models.CharField("Статус", max_length=20, choices=STATUS_CHOICES, default='pending')
+    status = models.CharField("Статус", max_length=20, choices=Status.choices, default=Status.PENDING)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

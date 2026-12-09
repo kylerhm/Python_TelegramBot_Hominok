@@ -1,8 +1,8 @@
 python-dotenv
-Django==4.2.30
+Django>=5.0,<5.1  # Совместимо с djangorestframework 3.16.1
 djangorestframework==3.16.1
 psycopg2-binary==2.9.12
-python-telegram-bot==13.15
+python-telegram-bot>=20.0,<23
 #APScheduler==3.6.3
 pytz==2026.5
 tzlocal==5.3.1

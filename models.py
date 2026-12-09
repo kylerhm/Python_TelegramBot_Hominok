@@ -66,12 +66,6 @@ class Calendar:
         except Event.DoesNotExist:
             return False
 
-    def reset_id_sequence(self):
-        """Сброс последовательности ID при удалении всех событий."""
-        from django.db import connection
-        with connection.cursor() as cursor:
-            cursor.execute("ALTER SEQUENCE events_id_seq RESTART WITH 1;")
-
     def get_all_events(self, telegram_id):
         """Получение всех событий пользователя."""
         events = Event.objects.filter(

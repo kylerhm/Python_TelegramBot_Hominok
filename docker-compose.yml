@@ -35,7 +35,7 @@ services:
     ports:
       - "8000:8000"  # Порт Django-сервера
     env_file:
-      - .env.docker
+      - .env
     depends_on:
       db:
         condition: service_healthy
@@ -51,7 +51,7 @@ services:
       context: .
       dockerfile: Dockerfile.bot
     env_file:
-      - .env.docker
+      - .env
     depends_on:
       db:
         condition: service_healthy

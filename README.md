@@ -1,13 +1,3 @@
-<<<<<<< HEAD
-# Python_TelegramBot_Hominok
-Проект: Telegram-бот с функцией календаря
-
-Максим Хоминок
-
-kylerhm
-
-maxim@hominok.ru
-=======
 # Telegram-бот для управления событиями и встречами
 
 **Учебный проект** — Telegram-бот с функцией календаря, созданный в рамках обучения.
@@ -65,7 +55,7 @@ Telegram-бот для планирования событий и встреч �
 ├── Dockerfile            # Образ для веб-приложения
 ├── Dockerfile.bot        # Образ для бота
 ├── .env.example          # Шаблон переменных окружения
-├── .env.docker           # Переменные для Docker
+├── .dockerignore         # Исключения для Docker
 └── requirements.txt      # Зависимости Python
 ```
 
@@ -84,7 +74,7 @@ Telegram-бот для планирования событий и встреч �
 1. Клонируйте репозиторий:
    ```bash
    git clone <repository-url>
-   cd part2
+   cd tg_bot_2
    ```
 
 2. Создайте файл `.env` на основе `.env.example`:
@@ -95,7 +85,8 @@ Telegram-бот для планирования событий и встреч �
 3. Заполните переменные окружения в `.env`:
    - `TELEGRAM_BOT_TOKEN` — токен вашего бота
    - `DB_PASSWORD` — пароль для PostgreSQL
-   - `SECRET_KEY` — ключ для Django
+   - `SECRET_KEY` — ключ для Django (сгенерируйте через Django)
+   - `EXPORT_API_URL` — публичный адрес API для экспорта
 
 4. Запустите проект:
    ```bash
@@ -187,7 +178,7 @@ docker-compose down
 docker volume ls | grep db_data
 
 # Очистка volume (⚠️ удалит все данные)
-docker volume rm part2_db_data
+docker volume rm tg_bot_2_db_data
 ```
 
 ## 🧪 Тесты
@@ -213,4 +204,3 @@ pytest tests/ -v
 ## 📄 Лицензия
 
 Учебный проект.
->>>>>>> cd6d927 (feat: Telegram-бот для управления событиями и встречами)

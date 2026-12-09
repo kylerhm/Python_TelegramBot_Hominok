@@ -1,36 +1,41 @@
 """
 Обработчики встреч: приглашения, ответы на приглашения, текстовые сообщения.
 """
+import datetime
 import html
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+import asyncio
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ContextTypes
+from asgiref.sync import sync_to_async
 from events.models import Meeting
 from services import (
     meeting_context, create_context, edit_context, read_context, delete_context,
     get_user, get_menu_keyboard,
     _process_meeting_step, _finalize_meeting, STATUS_EMOJI,
+    _set_context, _get_context, _delete_context,
 )
 
 # calendar устанавливается динамически в main.py
 import services as _services
 
 
-def invite_meeting(update, context):
+def invite_meeting(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Начало создания встречи."""
     user = update.effective_user
-    meeting_context[user.id] = {"step": "title"}
+    _set_context(meeting_context, user.id, {"step": "title"})
     update.message.reply_text("Создание встречи.\nВведите название встречи:")
 
 
-def my_meetings(update, context):
+async def my_meetings(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /my_meetings."""
     user = update.effective_user
-    meetings = Meeting.objects.filter(
+    meetings = await sync_to_async(Meeting.objects.filter)(
         participant_id=user.id,
-        status__in=['pending', 'confirmed']
+        status__in=[Meeting.Status.PENDING, Meeting.Status.CONFIRMED]
     ).order_by('date', 'time')
 
     if not meetings:
-        update.message.reply_text("У вас нет запланированных встреч.")
+        await update.message.reply_text("У вас нет запланированных встреч.")
         return
 
     lines = ["Ваши встречи:\n"]
@@ -42,180 +47,260 @@ def my_meetings(update, context):
             f"   Организатор: {html.escape(m.organizer_name)}\n"
             f"   Статус: {html.escape(m.get_status_display())}\n"
         )
-    update.message.reply_text("\n".join(lines))
+    await update.message.reply_text("\n".join(lines))
 
 
-def meeting_message_handler(update, context):
+def meeting_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик текстовых сообщений для встреч."""
     user = update.effective_user
-    if user.id not in meeting_context:
+    ctx = _get_context(meeting_context, user.id)
+    if ctx is None:
         return False
-    return _process_meeting_step(update, context, meeting_context[user.id], update.message.text)
+    return _process_meeting_step(update, context, ctx, update.message.text)
 
 
-def meeting_callback_handler(update, context):
+async def meeting_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик кнопок подтверждения/отклонения встречи."""
     query = update.callback_query
     try:
-        query.answer()
+        await query.answer()
     except Exception:
         pass  # Кнопка истекла или невалидна
 
-    action, meeting_id = query.data.split("_")
-    meeting_id = int(meeting_id)
+    try:
+        parts = query.data.split("_")
+        if len(parts) != 2 or parts[0] not in ("confirm", "decline"):
+            await query.edit_message_text("Неверный формат команды.")
+            return
+        action = parts[0]
+        meeting_id = int(parts[1])
+    except (ValueError, IndexError):
+        await query.edit_message_text("Неверный формат команды.")
+        return
 
     try:
-        meeting = Meeting.objects.get(id=meeting_id)
+        meeting = await sync_to_async(Meeting.objects.get)(id=meeting_id)
     except Meeting.DoesNotExist:
-        query.edit_message_text("Встреча не найдена.")
+        await query.edit_message_text("Встреча не найдена.")
+        return
+
+    # Проверка: кнопку нажал именно приглашённый участник
+    if query.from_user.id != meeting.participant_id:
+        await query.edit_message_text("Вы не можете изменить статус этой встречи.")
         return
 
     if action == "confirm":
-        meeting.status = 'confirmed'
-        meeting.save()
-        query.edit_message_text("Вы подтвердили встречу!")
-        _notify_organizer(context, meeting, "подтвердил")
+        meeting.status = Meeting.Status.CONFIRMED
+        await sync_to_async(meeting.save)()
+        await query.edit_message_text("Вы подтвердили встречу!")
+        await _notify_organizer(context, meeting, "подтвердил")
     elif action == "decline":
-        meeting.status = 'cancelled'
-        meeting.save()
-        query.edit_message_text("Вы отклонили встречу.")
-        _notify_organizer(context, meeting, "отклонил")
+        meeting.status = Meeting.Status.CANCELLED
+        await sync_to_async(meeting.save)()
+        await query.edit_message_text("Вы отклонили встречу.")
+        await _notify_organizer(context, meeting, "отклонил")
 
 
-def _notify_organizer(context, meeting, action):
+async def _notify_organizer(context: ContextTypes.DEFAULT_TYPE, meeting, action):
     """Отправляет уведомление организатору о решении участника."""
     try:
-        context.bot.send_message(
+        await context.bot.send_message(
             chat_id=meeting.organizer_id,
-            text=f"Участник {action} встречу «{meeting.title}» "
-                 f"на {meeting.date} в {meeting.time}."
+            text=f"Участник {action} встречу «{html.escape(meeting.title)}» "
+                 f"на {html.escape(str(meeting.date))} в {html.escape(str(meeting.time))}."
         )
     except Exception:
         pass
 
 
-def text_handler(update, context):
+async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик текстовых сообщений для многошаговых команд."""
+    from events.models import TelegramUser
     user = update.effective_user
 
+    # Проверка регистрации
+    exists = await sync_to_async(TelegramUser.objects.filter(telegram_id=user.id).exists)()
+    if not exists:
+        return False
+
     # Просмотр события
-    if user.id in read_context:
+    ctx = _get_context(read_context, user.id)
+    if ctx is not None:
         text = update.message.text.strip()
         try:
             event_id = int(text)
-            event = _services.calendar.read_event(user.id, event_id)
+            event = await sync_to_async(_services.calendar.read_event)(user.id, event_id)
             if event:
                 public_status = "да" if event.get("is_public") else "нет"
                 text_response = (
                     f"Событие №{event['id']}\n"
-                    f"Название: {event['name']}\n"
-                    f"Дата: {event['date']}\n"
-                    f"Время: {event['time']}\n"
-                    f"Описание: {event['details']}\n"
+                    f"Название: {html.escape(str(event['name']))}\n"
+                    f"Дата: {html.escape(str(event['date']))}\n"
+                    f"Время: {html.escape(str(event['time']))}\n"
+                    f"Описание: {html.escape(str(event['details'] or ''))}\n"
                     f"Публичное: {public_status}"
                 )
                 button_text = "Сделать приватным" if event.get("is_public") else "Сделать публичным"
                 keyboard = [[InlineKeyboardButton(button_text, callback_data=f"public_{event_id}")]]
-                update.message.reply_text(text_response, reply_markup=InlineKeyboardMarkup(keyboard))
+                await update.message.reply_text(text_response, reply_markup=InlineKeyboardMarkup(keyboard))
             else:
-                update.message.reply_text(
+                await update.message.reply_text(
                     f"❌ Событие с номером {event_id} не найдено.",
                     reply_markup=get_menu_keyboard()
                 )
         except ValueError:
-            update.message.reply_text(
+            await update.message.reply_text(
                 "❌ Неверный формат. Введите только число (ID события).",
                 reply_markup=get_menu_keyboard()
             )
-        del read_context[user.id]
+        _delete_context(read_context, user.id)
         return
 
     # Удаление события
-    if user.id in delete_context:
+    ctx = _get_context(delete_context, user.id)
+    if ctx is not None:
         text = update.message.text.strip()
         try:
             event_id = int(text)
-            success = _services.calendar.delete_event(user.id, event_id)
+            success = await sync_to_async(_services.calendar.delete_event)(user.id, event_id)
 
             if success:
-                tg_user = get_user(user.id)
+                tg_user = await sync_to_async(get_user)(user.id)
                 if tg_user:
-                    tg_user.events_cancelled += 1
-                    remaining_events = _services.calendar.get_all_events(user.id)
-                    if not remaining_events:
-                        tg_user.events_created = 0
-                        tg_user.save()
-                        _services.calendar.reset_id_sequence()
-                    else:
-                        tg_user.save()
+                    await sync_to_async(lambda: setattr(tg_user, 'events_cancelled', tg_user.events_cancelled + 1))()
+                    await sync_to_async(tg_user.save)()
 
-                update.message.reply_text(
+                await update.message.reply_text(
                     f"✅ Событие №{event_id} удалено.",
                     reply_markup=get_menu_keyboard()
                 )
             else:
-                update.message.reply_text(
+                await update.message.reply_text(
                     f"❌ Событие с номером {event_id} не найдено или не принадлежит вам.",
                     reply_markup=get_menu_keyboard()
                 )
         except ValueError:
-            update.message.reply_text(
+            await update.message.reply_text(
                 "❌ Неверный формат. Введите только число (ID события).",
                 reply_markup=get_menu_keyboard()
             )
-        del delete_context[user.id]
+        _delete_context(delete_context, user.id)
         return
 
     # Создание события
-    if user.id in create_context:
+    ctx = _get_context(create_context, user.id)
+    if ctx is not None:
         text = update.message.text.strip()
         parts = text.split()
 
         if len(parts) >= 3:
             event_name = " ".join(parts[:-2])
-            event_date = parts[-2]
-            event_time = parts[-1]
+            event_date_str = parts[-2]
+            event_time_str = parts[-1]
+
+            # Валидация даты
+            try:
+                event_date = datetime.datetime.strptime(event_date_str, "%Y-%m-%d").date()
+            except ValueError:
+                await update.message.reply_text(
+                    "Неверный формат даты. Пример: 2026-11-15",
+                    reply_markup=get_menu_keyboard()
+                )
+                return
+
+            if event_date < datetime.date.today():
+                await update.message.reply_text(
+                    "Нельзя создать событие в прошедшей дате.",
+                    reply_markup=get_menu_keyboard()
+                )
+                return
+
+            # Валидация времени
+            try:
+                datetime.datetime.strptime(event_time_str, "%H:%M")
+            except ValueError:
+                await update.message.reply_text(
+                    "Неверный формат времени. Пример: 15:30",
+                    reply_markup=get_menu_keyboard()
+                )
+                return
 
             try:
-                event_id = _services.calendar.create_event(
-                    user.id, event_name, event_date, event_time, ""
+                event_id = await sync_to_async(_services.calendar.create_event)(
+                    user.id, event_name, event_date_str, event_time_str, ""
                 )
-                tg_user = get_user(user.id)
+                tg_user = await sync_to_async(get_user)(user.id)
                 if tg_user:
-                    tg_user.events_created += 1
-                    tg_user.save()
+                    await sync_to_async(lambda: setattr(tg_user, 'events_created', tg_user.events_created + 1))()
+                    await sync_to_async(tg_user.save)()
 
-                update.message.reply_text(
+                await update.message.reply_text(
                     f"✅ Событие «{html.escape(event_name)}» создано на {html.escape(event_date)} в {html.escape(event_time)} (№{event_id}).",
                     reply_markup=get_menu_keyboard()
                 )
             except Exception as e:
-                update.message.reply_text(
+                await update.message.reply_text(
                     f"❌ Ошибка при создании события: {e}",
                     reply_markup=get_menu_keyboard()
                 )
         else:
-            update.message.reply_text(
+            await update.message.reply_text(
                 "Недостаточно данных. Введите название, дату и время:\n"
                 "Пример: Встреча 2026-11-15 15:30",
                 reply_markup=get_menu_keyboard()
             )
-        del create_context[user.id]
+        _delete_context(create_context, user.id)
         return
 
     # Редактирование события
-    if user.id in edit_context:
+    ctx = _get_context(edit_context, user.id)
+    if ctx is not None:
         text = update.message.text.strip()
         parts = text.split()
 
         if len(parts) >= 4:
-            event_id = int(parts[0])
-            event_date = parts[1]
-            event_time = parts[2]
+            try:
+                event_id = int(parts[0])
+            except ValueError:
+                await update.message.reply_text(
+                    "❌ Неверный формат ID. Введите число.",
+                    reply_markup=get_menu_keyboard()
+                )
+                return
+
+            event_date_str = parts[1]
+            event_time_str = parts[2]
             event_name = " ".join(parts[3:])
 
+            # Валидация даты
             try:
-                success = _services.calendar.edit_event(
+                event_date = datetime.datetime.strptime(event_date_str, "%Y-%m-%d").date()
+            except ValueError:
+                await update.message.reply_text(
+                    "Неверный формат даты. Пример: 2026-12-01",
+                    reply_markup=get_menu_keyboard()
+                )
+                return
+
+            if event_date < datetime.date.today():
+                await update.message.reply_text(
+                    "Нельзя изменить дату на прошедшую.",
+                    reply_markup=get_menu_keyboard()
+                )
+                return
+
+            # Валидация времени
+            try:
+                datetime.datetime.strptime(event_time_str, "%H:%M")
+            except ValueError:
+                await update.message.reply_text(
+                    "Неверый формат времени. Пример: 10:00",
+                    reply_markup=get_menu_keyboard()
+                )
+                return
+
+            try:
+                success = await sync_to_async(_services.calendar.edit_event)(
                     user.id, event_id,
                     event_name=event_name,
                     event_date=event_date,
@@ -223,15 +308,12 @@ def text_handler(update, context):
                 )
 
                 if success:
-                    tg_user = get_user(user.id)
+                    tg_user = await sync_to_async(get_user)(user.id)
                     if tg_user:
-                        tg_user.events_edited += 1
-                        remaining_events = _services.calendar.get_all_events(user.id)
-                        if not remaining_events:
-                            tg_user.events_created = 0
-                        tg_user.save()
+                        await sync_to_async(lambda: setattr(tg_user, 'events_edited', tg_user.events_edited + 1))()
+                        await sync_to_async(tg_user.save)()
 
-                    update.message.reply_text(
+                    await update.message.reply_text(
                         f"✅ Событие №{event_id} отредактировано:\n"
                         f"Название: {html.escape(event_name)}\n"
                         f"Дата: {html.escape(event_date)}\n"
@@ -239,27 +321,27 @@ def text_handler(update, context):
                         reply_markup=get_menu_keyboard()
                     )
                 else:
-                    update.message.reply_text(
+                    await update.message.reply_text(
                         f"❌ Событие с номером {event_id} не найдено или не принадлежит вам.",
                         reply_markup=get_menu_keyboard()
                     )
             except ValueError:
-                update.message.reply_text(
+                await update.message.reply_text(
                     "❌ Неверный формат ID. Введите число.",
                     reply_markup=get_menu_keyboard()
                 )
             except Exception as e:
-                update.message.reply_text(
+                await update.message.reply_text(
                     f"❌ Ошибка при редактировании: {e}",
                     reply_markup=get_menu_keyboard()
                 )
         else:
-            update.message.reply_text(
+            await update.message.reply_text(
                 "Недостаточно данных. Введите ID, дату, время и название:\n"
                 "Пример: 1 2026-12-01 10:00 Новое название",
                 reply_markup=get_menu_keyboard()
             )
-        del edit_context[user.id]
+        _delete_context(edit_context, user.id)
         return
 
     # Обработка встреч
