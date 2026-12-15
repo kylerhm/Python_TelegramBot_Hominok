@@ -1,6 +1,7 @@
 """
 Форматтеры для отображения событий пользователю.
 """
+from events.models import TelegramUser
 
 
 def group_events_by_date(events):
@@ -27,16 +28,18 @@ def format_events_text(grouped, title="📅 Календарь:"):
 
 def format_public_events_text(events):
     """Форматирует публичные события с именами авторов."""
-    from utils.parsers import get_owner_name
-
     if not events:
         return ""
     grouped = group_events_by_date(events)
+    # Batch-load all owner names in a single query
+    owner_ids = {e["owner_id"] for e in events}
+    owners = {u.telegram_id: u.username or u.first_name or "Аноним"
+              for u in TelegramUser.objects.filter(telegram_id__in=owner_ids)}
     lines = ["🌍 Общие события:", ""]
     for date_str in sorted(grouped.keys()):
         lines.append(f"📌 {date_str}")
         for e in grouped[date_str]:
-            owner_name = get_owner_name(e["owner_id"])
-            lines.append(f"   ⏰ {e['time']} — {e['name']} (от {owner_name})")
+            name = owners.get(e["owner_id"], "Аноним")
+            lines.append(f"   ⏰ {e['time']} — {e['name']} (от {name})")
         lines.append("")
     return "\n".join(lines)

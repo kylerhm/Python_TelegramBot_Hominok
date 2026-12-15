@@ -15,6 +15,10 @@ services:
     image: postgres:14
     env_file:
       - .env
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-bot_user}
+      - POSTGRES_DB=${POSTGRES_DB:-telegram_bot_db}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
     ports:
       - "5433:5432"  # Порт для локального подключения
     volumes:
@@ -24,6 +28,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    restart: unless-stopped
 
   # -------------------------------------------------------------------------
   # Веб-приложение (Django Admin Panel)
@@ -42,6 +47,7 @@ services:
     volumes:
       - .:/app  # Монтирование кода для hot-reload
     command: sh -c "cd admin_panel && python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
+    restart: unless-stopped
 
   # -------------------------------------------------------------------------
   # Telegram бот
@@ -57,7 +63,8 @@ services:
         condition: service_healthy
     volumes:
       - .:/app  # Монтирование кода для hot-reload
-    command: sh -c "cd /app && python main.py"
+    command: python main.py
+    restart: unless-stopped
 
 # -------------------------------------------------------------------------
 # Volume для хранения данных PostgreSQL

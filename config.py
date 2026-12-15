@@ -10,12 +10,14 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # --- Logging configuration ---
+import os as _os
+_log_dir = _os.environ.get("BOT_LOG_DIR", "/tmp")
 logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     level=logging.INFO,
     handlers=[
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler("bot.log", encoding="utf-8"),
+        logging.FileHandler(_os.path.join(_log_dir, "bot.log"), encoding="utf-8"),
     ],
 )
 

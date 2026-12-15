@@ -7,11 +7,12 @@ import asyncio
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from asgiref.sync import sync_to_async
+from django.db.models import F
 from events.models import TelegramUser, Meeting
 from utils import (
     require_registration, handle_errors, parse_event_id,
     get_owner_name, group_events_by_date, format_events_text,
-    format_public_events_text,
+    format_public_events_text, generate_export_signature,
 )
 from services import (
     get_user, get_menu_keyboard, COMMANDS_HELP,
@@ -49,7 +50,22 @@ async def register_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     from services import register_user
     user = update.effective_user
     username = user.username or user.first_name or str(user.id)
-    register_user(user.id, username, user.first_name or "")
+    
+    # Проверяем, зарегистрирован ли пользователь
+    exists = await sync_to_async(TelegramUser.objects.filter(telegram_id=user.id).exists)()
+    if exists:
+        await update.message.reply_text(
+            f"Вы уже зарегистрированы, {username}!\n\n"
+            f"Теперь вам доступны:\n"
+            f"/calendar — ваш календарь\n"
+            f"/create_event <название> <дата> <время> — создать событие\n"
+            f"/my_stats — ваша статистика",
+            reply_markup=get_menu_keyboard()
+        )
+        return
+    
+    # register_user sync-функция, нужно обернуть
+    await sync_to_async(register_user)(user.id, username, user.first_name or "")
     await update.message.reply_text(
         f"Вы успешно зарегистрированы, {username}!\n\n"
         f"Теперь вам доступны:\n"
@@ -152,10 +168,9 @@ async def event_create_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         event_id = await sync_to_async(_services.calendar.create_event)(
             update.effective_user.id, event_name, event_date, event_time, ""
         )
-        tg_user = await sync_to_async(get_user)(update.effective_user.id)
-        if tg_user:
-            await sync_to_async(lambda: setattr(tg_user, 'events_created', tg_user.events_created + 1))()
-            await sync_to_async(tg_user.save)()
+        await sync_to_async(lambda: TelegramUser.objects.filter(
+            telegram_id=update.effective_user.id
+        ).update(events_created=F('events_created') + 1))()
 
         await update.message.reply_text(
             f"Событие «{html.escape(event_name)}» создано на {event_date} в {event_time} (№{event_id})."
@@ -231,10 +246,9 @@ async def event_edit_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
     )
 
     if success:
-        tg_user = await sync_to_async(get_user)(update.effective_user.id)
-        if tg_user:
-            await sync_to_async(lambda: setattr(tg_user, 'events_edited', tg_user.events_edited + 1))()
-            await sync_to_async(tg_user.save)()
+        await sync_to_async(lambda: TelegramUser.objects.filter(
+            telegram_id=update.effective_user.id
+        ).update(events_edited=F('events_edited') + 1))()
         await update.message.reply_text(f"Событие {event_id} отредактировано.")
     else:
         await update.message.reply_text(f"Событие с номером {event_id} не найдено или не принадлежит вам.")
@@ -246,10 +260,9 @@ async def event_delete_handler(update: Update, context: ContextTypes.DEFAULT_TYP
     success = await sync_to_async(_services.calendar.delete_event)(update.effective_user.id, event_id)
 
     if success:
-        tg_user = await sync_to_async(get_user)(update.effective_user.id)
-        if tg_user:
-            await sync_to_async(lambda: setattr(tg_user, 'events_cancelled', tg_user.events_cancelled + 1))()
-            await sync_to_async(tg_user.save)()
+        await sync_to_async(lambda: TelegramUser.objects.filter(
+            telegram_id=update.effective_user.id
+        ).update(events_cancelled=F('events_cancelled') + 1))()
         await update.message.reply_text(f"Событие {event_id} удалено.")
     else:
         await update.message.reply_text(f"Событие с номером {event_id} не найдено или не принадлежит вам.")
@@ -272,9 +285,16 @@ async def public_events_handler(update: Update, context: ContextTypes.DEFAULT_TY
         await update.message.reply_text("Пока нет публичных событий от других пользователей.")
         return
 
+    # Batch-load all owner names
+    owner_ids = [ev["owner_id"] for ev in events]
+    owners = await sync_to_async(
+        lambda: {u.telegram_id: u.username or u.first_name or "Аноним"
+                 for u in TelegramUser.objects.filter(telegram_id__in=owner_ids)}
+    )()
+
     lines = []
     for ev in events:
-        owner_name = await sync_to_async(get_owner_name)(ev["owner_id"])
+        owner_name = owners.get(ev["owner_id"], "Аноним")
         lines.append(
             f"№{ev['id']} — {html.escape(str(ev['name']))}\n"
             f"  Дата: {html.escape(str(ev['date']))}  Время: {html.escape(str(ev['time']))}\n"
@@ -297,17 +317,12 @@ async def share_event_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
 async def export_events_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /export."""
     user = update.effective_user
-    import hmac
-    import hashlib
-    sig = hmac.new(
-        EXPORT_SECRET.encode('utf-8'),
-        str(user.id).encode('utf-8'),
-        hashlib.sha256
-    ).hexdigest()
+    sig_csv = generate_export_signature(user.id, "csv", EXPORT_SECRET)
+    sig_json = generate_export_signature(user.id, "json", EXPORT_SECRET)
     keyboard = [[
         InlineKeyboardButton("Скачать в CSV",
-            url=f"{EXPORT_API_URL}?format=csv&telegram_id={user.id}&sig={sig}"),
+            url=f"{EXPORT_API_URL}?format=csv&telegram_id={user.id}&sig={sig_csv}"),
         InlineKeyboardButton("Скачать в JSON",
-            url=f"{EXPORT_API_URL}?format=json&telegram_id={user.id}&sig={sig}")
+            url=f"{EXPORT_API_URL}?format=json&telegram_id={user.id}&sig={sig_json}")
     ]]
     await update.message.reply_text("Выберите формат выгрузки:", reply_markup=InlineKeyboardMarkup(keyboard))

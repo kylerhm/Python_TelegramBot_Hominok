@@ -1,7 +1,21 @@
 """
-Парсеры для обработки входных данных.
+Парсеры и утилиты для обработки входных данных.
 """
+import hmac
+import hashlib
 from events.models import TelegramUser
+
+
+def generate_export_signature(telegram_id: int, fmt: str, secret: str) -> str:
+    """Генерирует HMAC-SHA256 подпись для ссылки экспорта."""
+    payload = f"{telegram_id}:{fmt}"
+    return hmac.new(secret.encode('utf-8'), payload.encode('utf-8'), hashlib.sha256).hexdigest()
+
+
+def verify_export_signature(telegram_id: int, fmt: str, signature: str, secret: str) -> bool:
+    """Проверяет HMAC-SHA256 подпись для ссылки экспорта."""
+    expected = generate_export_signature(telegram_id, fmt, secret)
+    return hmac.compare_digest(expected, signature)
 
 
 def parse_event_id(args):

@@ -4,7 +4,8 @@
 import datetime
 import html
 import logging
-import threading
+import asyncio
+from django.utils import timezone
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from events.models import TelegramUser, Meeting, Event
 
@@ -18,15 +19,16 @@ read_context = {}
 delete_context = {}
 
 # Lock для потокобезопасной работы с контекстами
-_context_lock = threading.Lock()
+_context_lock = asyncio.Lock()
 
 # Таймаут контекстов в секундах (5 минут)
 CONTEXT_TIMEOUT_SECONDS = 300
 
 
-def _clean_expired_contexts():
+async def _clean_expired_contexts():
     """Удаляет просроченные контексты."""
-    now = datetime.datetime.now()
+    from django.utils import timezone
+    now = timezone.now()
     for ctx_dict in (meeting_context, create_context, edit_context, read_context, delete_context):
         expired_ids = [
             uid for uid, data in ctx_dict.items()
@@ -36,31 +38,35 @@ def _clean_expired_contexts():
             del ctx_dict[uid]
 
 
-def _get_context(ctx_dict, user_id):
+async def _get_context(ctx_dict, user_id):
     """Безопасно получает контекст с проверкой таймаута."""
-    with _context_lock:
-        _clean_expired_contexts()
+    async with _context_lock:
+        await _clean_expired_contexts()
         ctx = ctx_dict.get(user_id)
-        if ctx and "expires_at" in ctx and ctx["expires_at"] < datetime.datetime.now():
+        if ctx and "expires_at" in ctx and ctx["expires_at"] < timezone.now():
             del ctx_dict[user_id]
             return None
         return ctx
 
 
-def _set_context(ctx_dict, user_id, data):
+async def _set_context(ctx_dict, user_id, data):
     """Безопасно устанавливает контекст с меткой времени."""
-    with _context_lock:
-        data["expires_at"] = datetime.datetime.now() + datetime.timedelta(seconds=CONTEXT_TIMEOUT_SECONDS)
+    async with _context_lock:
+        data["expires_at"] = timezone.now() + datetime.timedelta(seconds=CONTEXT_TIMEOUT_SECONDS)
         ctx_dict[user_id] = data
 
 
-def _delete_context(ctx_dict, user_id):
+async def _delete_context(ctx_dict, user_id):
     """Безопасно удаляет контекст."""
-    with _context_lock:
+    async with _context_lock:
         ctx_dict.pop(user_id, None)
 
 # Статусы встреч
-STATUS_EMOJI = {"pending": "⏳", "confirmed": "✅", "cancelled": "❌"}
+STATUS_EMOJI = {
+    Meeting.Status.PENDING: "⏳",
+    Meeting.Status.CONFIRMED: "✅",
+    Meeting.Status.CANCELLED: "❌",
+}
 
 # Справочные тексты
 COMMANDS_HELP = (
@@ -159,7 +165,7 @@ def _parse_meeting_input(step, text):
     """Парсит ввод пользователя на каждом шаге."""
     if step == "title":
         return text, None
-    if step == "participant":
+    if step == "participant_id":
         try:
             return int(text), None
         except ValueError:
@@ -177,7 +183,7 @@ def _parse_meeting_input(step, text):
     return None, None
 
 
-def _process_meeting_step(update, context, ctx, text):
+async def _process_meeting_step(update, context, ctx, text):
     """Обрабатывает один шаг создания встречи."""
     step = ctx["step"]
     value, error = _parse_meeting_input(step, text)
@@ -200,28 +206,44 @@ def _process_meeting_step(update, context, ctx, text):
         return True
 
     # Финальный шаг — создаём встречу
-    return _finalize_meeting(update, context, ctx)
+    return await _finalize_meeting(update, context, ctx)
 
 
-def _finalize_meeting(update, context, ctx):
+async def _finalize_meeting(update, context, ctx):
     """Создаёт встречу и отправляет приглашение."""
     user = update.effective_user
+    participant_id = ctx["participant_id"]
 
-    if not is_user_free(ctx["participant_id"], ctx["date"], ctx["time"]):
+    # Валидация: участник существует
+    if not TelegramUser.objects.filter(telegram_id=participant_id).exists():
+        update.message.reply_text("Пользователь с таким ID не найден.")
+        ctx["step"] = "participant_id"
+        update.message.reply_text("Введите Telegram ID участника (число):")
+        return True
+
+    if not is_user_free(participant_id, ctx["date"], ctx["time"]):
         update.message.reply_text("Участник занят в это время. Выберите другое время.")
         ctx["step"] = "date"
         update.message.reply_text("Введите новую дату (ГГГГ-ММ-ДД):")
         return True
 
     organizer_name = user.username or user.first_name or str(user.id)
+
+    # Получаем имя участника
+    try:
+        participant = TelegramUser.objects.get(telegram_id=participant_id)
+        participant_name = participant.username or participant.first_name or str(participant_id)
+    except TelegramUser.DoesNotExist:
+        participant_name = ""
+
     meeting = Meeting.objects.create(
         title=html.escape(ctx["title"]),
         date=ctx["date"],
         time=ctx["time"],
         organizer_id=user.id,
         organizer_name=html.escape(organizer_name),
-        participant_id=ctx["participant_id"],
-        participant_name="",
+        participant_id=participant_id,
+        participant_name=participant_name,
         status=Meeting.Status.PENDING
     )
 
@@ -250,7 +272,7 @@ def _finalize_meeting(update, context, ctx):
             f"Возможно, пользователь не запускал бота. Ошибка: {e}"
         )
 
-    _delete_context(meeting_context, user.id)
+    await _delete_context(meeting_context, user.id)
     return True
 
 
@@ -274,8 +296,13 @@ def update_bot_statistics():
     user_count = TelegramUser.objects.count()
     event_count = Event.objects.count()
 
+    total_edited = TelegramUser.objects.aggregate(Sum('events_edited'))['events_edited__sum'] or 0
+    total_cancelled = TelegramUser.objects.aggregate(Sum('events_cancelled'))['events_cancelled__sum'] or 0
+
     stats, created = BotStatistics.objects.get_or_create(date=today)
     stats.user_count = user_count
     stats.event_count = event_count
+    stats.edited_events = total_edited
+    stats.cancelled_events = total_cancelled
     stats.save()
     return stats

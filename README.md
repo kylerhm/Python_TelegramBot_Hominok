@@ -26,8 +26,8 @@ Telegram-бот для планирования событий и встреч �
 ## 🛠 Технологии
 
 - **Python** 3.11+
-- **python-telegram-bot** v13.15
-- **Django** 4.2
+- **python-telegram-bot** >=20.0
+- **Django** >=5.0
 - **PostgreSQL** 14
 - **Docker** & **Docker Compose**
 - **DRF** (Django Rest Framework)
@@ -84,9 +84,11 @@ Telegram-бот для планирования событий и встреч �
 
 3. Заполните переменные окружения в `.env`:
    - `TELEGRAM_BOT_TOKEN` — токен вашего бота
+   - `TELEGRAM_PROXY` — URL прокси (опционально, для подключения к Telegram API)
    - `DB_PASSWORD` — пароль для PostgreSQL
    - `SECRET_KEY` — ключ для Django (сгенерируйте через Django)
    - `EXPORT_API_URL` — публичный адрес API для экспорта
+   - `EXPORT_SECRET` — секрет для HMAC-подписи ссылок экспорта
 
 4. Запустите проект:
    ```bash

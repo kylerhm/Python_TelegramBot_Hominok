@@ -38,10 +38,12 @@ async def menu_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
 
     def safe_edit(text, markup):
         """Безопасное редактирование сообщения с обработкой ошибок."""
-        try:
-            asyncio.create_task(query.edit_message_text(text, reply_markup=markup))
-        except Exception:
-            pass  # Сообщение уже обновлено или не изменено
+        async def _safe_edit():
+            try:
+                await query.edit_message_text(text, reply_markup=markup)
+            except Exception:
+                pass  # Сообщение уже обновлено или не изменено
+        asyncio.create_task(_safe_edit())
 
     if action == "menu_calendar":
         events = await sync_to_async(_services.calendar.get_all_events)(query.from_user.id)
@@ -68,7 +70,7 @@ async def menu_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
         safe_edit(text, get_menu_keyboard())
 
     elif action == "menu_create":
-        _set_context(create_context, query.from_user.id, {"step": "create"})
+        await _set_context(create_context, query.from_user.id, {"step": "create"})
         safe_edit(
             "➕ Создание нового события\n\n"
             "Введите название, дату и время через пробел:\n"
@@ -87,10 +89,12 @@ async def menu_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
         safe_edit(text, get_menu_keyboard())
 
     elif action == "menu_meetings":
-        meetings = await sync_to_async(Meeting.objects.filter)(
-            participant_id=query.from_user.id,
-            status__in=['pending', 'confirmed']
-        ).order_by('date', 'time')
+        meetings = await sync_to_async(lambda: list(
+            Meeting.objects.filter(
+                participant_id=query.from_user.id,
+                status__in=[Meeting.Status.PENDING, Meeting.Status.CONFIRMED]
+            ).order_by('date', 'time')
+        ))()
         if not meetings:
             text = "У вас нет запланированных встреч."
         else:
@@ -131,7 +135,7 @@ async def menu_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
         )
 
     elif action == "menu_read":
-        _set_context(read_context, query.from_user.id, {"step": "read"})
+        await _set_context(read_context, query.from_user.id, {"step": "read"})
         safe_edit(
             "📖 Просмотр события\n\n"
             "Введите ID события:\n"
@@ -140,7 +144,7 @@ async def menu_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
         )
 
     elif action == "menu_edit":
-        _set_context(edit_context, query.from_user.id, {"step": "edit"})
+        await _set_context(edit_context, query.from_user.id, {"step": "edit"})
         safe_edit(
             "✏️ Редактирование события\n\n"
             "Введите ID, дату, время и новое название через пробел:\n"
@@ -150,7 +154,7 @@ async def menu_callback_handler(update: Update, context: ContextTypes.DEFAULT_TY
         )
 
     elif action == "menu_delete":
-        _set_context(delete_context, query.from_user.id, {"step": "delete"})
+        await _set_context(delete_context, query.from_user.id, {"step": "delete"})
         safe_edit(
             "🗑️ Удаление события\n\n"
             "Введите ID события:\n"

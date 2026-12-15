@@ -42,6 +42,13 @@ class EventViewSet(viewsets.ModelViewSet):
             return Event.objects.none()
         return Event.objects.filter(telegram_id=tg_user.telegram_id)
 
+    def perform_create(self, serializer):
+        """Устанавливает telegram_id из аутентифицированного пользователя."""
+        tg_user = getattr(self.request.user, 'telegram_user', None)
+        if not tg_user:
+            raise PermissionDenied("Пользователь не связан с Telegram")
+        serializer.save(telegram_id=tg_user.telegram_id)
+
 
 class TelegramUserViewSet(viewsets.ModelViewSet):
     """ViewSet для управления пользователями.
@@ -57,6 +64,9 @@ class TelegramUserViewSet(viewsets.ModelViewSet):
         tg_user = getattr(self.request.user, 'telegram_user', None)
         if tg_user is None:
             return TelegramUser.objects.none()
+        # Staff могут управлять всеми пользователями
+        if self.request.user.is_staff:
+            return TelegramUser.objects.all()
         return TelegramUser.objects.filter(telegram_id=tg_user.telegram_id)
 
 
@@ -83,8 +93,9 @@ class MeetingViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         """Устанавливает организатора из аутентифицированного пользователя."""
         tg_user = getattr(self.request.user, 'telegram_user', None)
-        if tg_user:
-            serializer.save(organizer_id=tg_user.telegram_id)
+        if not tg_user:
+            raise PermissionDenied("Пользователь не связан с Telegram")
+        serializer.save(organizer_id=tg_user.telegram_id)
 
 
 class BotStatisticsViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):

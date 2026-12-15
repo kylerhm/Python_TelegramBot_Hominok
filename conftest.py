@@ -17,7 +17,6 @@ os.environ.setdefault("DB_PASSWORD", "test_pass")
 os.environ.setdefault("DJANGO_DEBUG", "True")
 os.environ.setdefault("EXPORT_API_URL", "http://localhost:8000/events/export/")
 os.environ.setdefault("DJANGO_TESTING", "1")
-os.environ.setdefault("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
 
 
 def pytest_configure(config):

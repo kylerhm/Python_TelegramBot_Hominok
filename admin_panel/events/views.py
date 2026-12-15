@@ -1,27 +1,18 @@
-import hmac
-import hashlib
 import os
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.csrf import csrf_exempt
 from .models import Event
 import csv
+from utils import verify_export_signature
 
 # Секретный ключ для подписи ссылок экспорта
-EXPORT_SECRET = os.environ.get(
-    'EXPORT_SECRET',
-    os.environ.get('SECRET_KEY', 'default-export-secret-change-me')
-)
-
-
-def _verify_export_signature(telegram_id: int, signature: str) -> bool:
-    """Проверяет HMAC-SHA256 подпись для ссылки экспорта."""
-    expected = hmac.new(
-        EXPORT_SECRET.encode('utf-8'),
-        str(telegram_id).encode('utf-8'),
-        hashlib.sha256
-    ).hexdigest()
-    return hmac.compare_digest(expected, signature)
+EXPORT_SECRET = os.environ.get('EXPORT_SECRET')
+if not EXPORT_SECRET:
+    raise RuntimeError(
+        "EXPORT_SECRET not set. Set the EXPORT_SECRET environment variable "
+        "for HMAC signature verification on export endpoints."
+    )
 
 
 @csrf_exempt
@@ -39,13 +30,13 @@ def export_events(request):
     except (ValueError, TypeError):
         return HttpResponse("Неверный формат telegram_id", status=400)
 
-    # Проверка подписи
-    if not _verify_export_signature(telegram_id_int, signature):
+    fmt = request.GET.get('format', 'json')
+
+    # Проверка подписи (покрывает telegram_id + format)
+    if not verify_export_signature(telegram_id_int, fmt, signature, EXPORT_SECRET):
         return HttpResponse("Неверная подпись", status=403)
 
     events = Event.objects.filter(telegram_id=telegram_id_int)
-
-    fmt = request.GET.get('format', 'json')
 
     if fmt == 'csv':
         response = HttpResponse(content_type='text/csv')

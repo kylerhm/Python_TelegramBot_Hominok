@@ -7,7 +7,8 @@ import asyncio
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from asgiref.sync import sync_to_async
-from events.models import Meeting
+from django.db.models import F
+from events.models import Meeting, TelegramUser
 from services import (
     meeting_context, create_context, edit_context, read_context, delete_context,
     get_user, get_menu_keyboard,
@@ -19,20 +20,22 @@ from services import (
 import services as _services
 
 
-def invite_meeting(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def invite_meeting(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Начало создания встречи."""
     user = update.effective_user
-    _set_context(meeting_context, user.id, {"step": "title"})
+    await _set_context(meeting_context, user.id, {"step": "title"})
     update.message.reply_text("Создание встречи.\nВведите название встречи:")
 
 
 async def my_meetings(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /my_meetings."""
     user = update.effective_user
-    meetings = await sync_to_async(Meeting.objects.filter)(
-        participant_id=user.id,
-        status__in=[Meeting.Status.PENDING, Meeting.Status.CONFIRMED]
-    ).order_by('date', 'time')
+    meetings = await sync_to_async(lambda: list(
+        Meeting.objects.filter(
+            participant_id=user.id,
+            status__in=[Meeting.Status.PENDING, Meeting.Status.CONFIRMED]
+        ).order_by('date', 'time')
+    ))()
 
     if not meetings:
         await update.message.reply_text("У вас нет запланированных встреч.")
@@ -50,13 +53,13 @@ async def my_meetings(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("\n".join(lines))
 
 
-def meeting_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def meeting_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик текстовых сообщений для встреч."""
     user = update.effective_user
-    ctx = _get_context(meeting_context, user.id)
+    ctx = await _get_context(meeting_context, user.id)
     if ctx is None:
         return False
-    return _process_meeting_step(update, context, ctx, update.message.text)
+    return await _process_meeting_step(update, context, ctx, update.message.text)
 
 
 async def meeting_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -124,7 +127,7 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return False
 
     # Просмотр события
-    ctx = _get_context(read_context, user.id)
+    ctx = await _get_context(read_context, user.id)
     if ctx is not None:
         text = update.message.text.strip()
         try:
@@ -153,11 +156,11 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "❌ Неверный формат. Введите только число (ID события).",
                 reply_markup=get_menu_keyboard()
             )
-        _delete_context(read_context, user.id)
+        await _delete_context(read_context, user.id)
         return
 
     # Удаление события
-    ctx = _get_context(delete_context, user.id)
+    ctx = await _get_context(delete_context, user.id)
     if ctx is not None:
         text = update.message.text.strip()
         try:
@@ -165,10 +168,9 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             success = await sync_to_async(_services.calendar.delete_event)(user.id, event_id)
 
             if success:
-                tg_user = await sync_to_async(get_user)(user.id)
-                if tg_user:
-                    await sync_to_async(lambda: setattr(tg_user, 'events_cancelled', tg_user.events_cancelled + 1))()
-                    await sync_to_async(tg_user.save)()
+                await sync_to_async(lambda: TelegramUser.objects.filter(
+                    telegram_id=user.id
+                ).update(events_cancelled=F('events_cancelled') + 1))()
 
                 await update.message.reply_text(
                     f"✅ Событие №{event_id} удалено.",
@@ -184,11 +186,11 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "❌ Неверный формат. Введите только число (ID события).",
                 reply_markup=get_menu_keyboard()
             )
-        _delete_context(delete_context, user.id)
+        await _delete_context(delete_context, user.id)
         return
 
     # Создание события
-    ctx = _get_context(create_context, user.id)
+    ctx = await _get_context(create_context, user.id)
     if ctx is not None:
         text = update.message.text.strip()
         parts = text.split()
@@ -229,10 +231,9 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 event_id = await sync_to_async(_services.calendar.create_event)(
                     user.id, event_name, event_date_str, event_time_str, ""
                 )
-                tg_user = await sync_to_async(get_user)(user.id)
-                if tg_user:
-                    await sync_to_async(lambda: setattr(tg_user, 'events_created', tg_user.events_created + 1))()
-                    await sync_to_async(tg_user.save)()
+                await sync_to_async(lambda: TelegramUser.objects.filter(
+                    telegram_id=user.id
+                ).update(events_created=F('events_created') + 1))()
 
                 await update.message.reply_text(
                     f"✅ Событие «{html.escape(event_name)}» создано на {html.escape(event_date)} в {html.escape(event_time)} (№{event_id}).",
@@ -249,11 +250,11 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Пример: Встреча 2026-11-15 15:30",
                 reply_markup=get_menu_keyboard()
             )
-        _delete_context(create_context, user.id)
+        await _delete_context(create_context, user.id)
         return
 
     # Редактирование события
-    ctx = _get_context(edit_context, user.id)
+    ctx = await _get_context(edit_context, user.id)
     if ctx is not None:
         text = update.message.text.strip()
         parts = text.split()
@@ -308,10 +309,9 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
 
                 if success:
-                    tg_user = await sync_to_async(get_user)(user.id)
-                    if tg_user:
-                        await sync_to_async(lambda: setattr(tg_user, 'events_edited', tg_user.events_edited + 1))()
-                        await sync_to_async(tg_user.save)()
+                    await sync_to_async(lambda: TelegramUser.objects.filter(
+                        telegram_id=user.id
+                    ).update(events_edited=F('events_edited') + 1))()
 
                     await update.message.reply_text(
                         f"✅ Событие №{event_id} отредактировано:\n"
@@ -341,8 +341,8 @@ async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Пример: 1 2026-12-01 10:00 Новое название",
                 reply_markup=get_menu_keyboard()
             )
-        _delete_context(edit_context, user.id)
+        await _delete_context(edit_context, user.id)
         return
 
     # Обработка встреч
-    meeting_message_handler(update, context)
+    await meeting_message_handler(update, context)

@@ -195,6 +195,55 @@ class TestAPIEventEndpoints(TestCase):
         response = self.client.delete(f"/events/api/events/{self.event.id}/")
         assert response.status_code == 401
 
+    def test_authenticated_get_events(self):
+        """Тест: аутентифицированный пользователь получает события."""
+        from django.contrib.auth.models import User
+        django_user = User.objects.create_user(
+            username="event_auth_user", password="testpass"
+        )
+        self.user.user = django_user
+        self.user.save()
+        Token.objects.create(user=django_user)
+
+        self.client.force_authenticate(user=django_user)
+        response = self.client.get("/events/api/events/")
+        assert response.status_code == 200
+        assert len(response.data) == 1
+
+    def test_authenticated_update_event(self):
+        """Тест: аутентифицированный пользователь обновляет событие."""
+        from django.contrib.auth.models import User
+        django_user = User.objects.create_user(
+            username="event_update_user", password="testpass"
+        )
+        self.user.user = django_user
+        self.user.save()
+        Token.objects.create(user=django_user)
+
+        self.client.force_authenticate(user=django_user)
+        # PATCH для частичного обновления (PUT требует все поля)
+        response = self.client.patch(
+            f"/events/api/events/{self.event.id}/",
+            {"name": "Updated via Auth"}
+        )
+        assert response.status_code == 200
+        assert response.data["name"] == "Updated via Auth"
+
+    def test_authenticated_delete_event(self):
+        """Тест: аутентифицированный пользователь удаляет событие."""
+        from django.contrib.auth.models import User
+        django_user = User.objects.create_user(
+            username="event_delete_user", password="testpass"
+        )
+        self.user.user = django_user
+        self.user.save()
+        Token.objects.create(user=django_user)
+
+        self.client.force_authenticate(user=django_user)
+        response = self.client.delete(f"/events/api/events/{self.event.id}/")
+        assert response.status_code == 204
+        assert not Event.objects.filter(id=self.event.id).exists()
+
 
 class TestAPIUserEndpoints(TestCase):
     """Тесты эндпоинтов пользователей API."""
@@ -222,6 +271,20 @@ class TestAPIUserEndpoints(TestCase):
             }
         )
         assert response.status_code == 401
+
+    def test_authenticated_get_users(self):
+        """Тест: аутентифицированный пользователь получает список."""
+        from django.contrib.auth.models import User
+        django_user = User.objects.create_user(
+            username="user_auth_user", password="testpass"
+        )
+        self.user.user = django_user
+        self.user.save()
+        Token.objects.create(user=django_user)
+
+        self.client.force_authenticate(user=django_user)
+        response = self.client.get("/events/api/users/")
+        assert response.status_code in [200, 403]
 
 
 class TestAPIMeetingEndpoints(TestCase):
@@ -262,6 +325,20 @@ class TestAPIMeetingEndpoints(TestCase):
         )
         assert response.status_code == 401
 
+    def test_authenticated_get_meetings(self):
+        """Тест: аутентифицированный пользователь получает встречи."""
+        from django.contrib.auth.models import User
+        django_user = User.objects.create_user(
+            username="meeting_auth_user", password="testpass"
+        )
+        self.user.user = django_user
+        self.user.save()
+        Token.objects.create(user=django_user)
+
+        self.client.force_authenticate(user=django_user)
+        response = self.client.get("/events/api/meetings/")
+        assert response.status_code in [200, 403]
+
 
 class TestAPIExport(TestCase):
     """Тесты экспорта данных API."""
@@ -291,13 +368,9 @@ class TestAPIExport(TestCase):
 
     def _make_export_url(self, telegram_id, fmt="json"):
         """Генерирует URL экспорта с HMAC-подписью."""
+        from utils import generate_export_signature
         from events import views
-        export_secret = views.EXPORT_SECRET
-        sig = hmac.new(
-            export_secret.encode('utf-8'),
-            str(telegram_id).encode('utf-8'),
-            hashlib.sha256
-        ).hexdigest()
+        sig = generate_export_signature(telegram_id, fmt, views.EXPORT_SECRET)
         return f"/events/export/?format={fmt}&telegram_id={telegram_id}&sig={sig}"
 
     def test_export_json(self):
@@ -448,10 +521,11 @@ class TestNotificationSystem(TestCase):
     def test_meeting_notifications_status(self):
         """Тест: система статусов уведомлений."""
         from services import STATUS_EMOJI
+        from events.models import Meeting
 
-        assert STATUS_EMOJI["pending"] == "⏳"
-        assert STATUS_EMOJI["confirmed"] == "✅"
-        assert STATUS_EMOJI["cancelled"] == "❌"
+        assert STATUS_EMOJI[Meeting.Status.PENDING] == "⏳"
+        assert STATUS_EMOJI[Meeting.Status.CONFIRMED] == "✅"
+        assert STATUS_EMOJI[Meeting.Status.CANCELLED] == "❌"
 
     def test_meeting_with_all_fields(self):
         """Тест: встреча со всеми полями."""

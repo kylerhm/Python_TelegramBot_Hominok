@@ -26,8 +26,6 @@ LICENSE
 
 # Tests (not needed in production)
 tests/
-conftest.py
-pytest.ini
 
 # Docker files (not needed inside container)
 docker-compose*.yml

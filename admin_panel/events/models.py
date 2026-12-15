@@ -76,6 +76,12 @@ class Meeting(models.Model):
         verbose_name = "Встреча"
         verbose_name_plural = "Встречи"
         ordering = ["-date", "-time"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['organizer_id', 'participant_id', 'date', 'time'],
+                name='unique_meeting_slot'
+            )
+        ]
 
     def __str__(self):
         return f"{self.title} — {self.date} {self.time} ({self.get_status_display()})"
